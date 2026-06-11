@@ -1,217 +1,249 @@
-import os
-import PyPDF2
-import nltk
-from flask import Flask, request, jsonify, render_template
+﻿import io
+import re
 from collections import Counter
 
-nltk.download('punkt') 
+import PyPDF2
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 
-app = Flask(__name__)
+app = FastAPI()
+app.mount('/static', StaticFiles(directory='static'), name='static')
+templates = Jinja2Templates(directory='templates')
 
-def extract_text_from_pdf(pdf):
-    reader = PyPDF2.PdfReader(pdf)
+STOPWORDS = {
+    'a', 'an', 'and', 'as', 'at', 'be', 'by', 'for', 'from', 'has', 'have', 'in', 'is', 'it', 'its',
+    'of', 'on', 'or', 'that', 'the', 'to', 'with', 'your', 'you', 'this', 'these', 'those', 'we',
+    'our', 'but', 'not', 'more', 'can', 'will', 'should', 'may', 'such', 'include', 'including',
+    'their', 'they', 'them', 'which', 'who', 'whom', 'been', 'was', 'were', 'during', 'while',
+    'about', 'after', 'before', 'between', 'within', 'through', 'than', 'also', 'each', 'both', 'any',
+    'other', 'same', 'many', 'most', 'some', 'all', 'few', 'none', 'even', 'still', 'just', 'yet',
+    'ever', 'never', 'often', 'usually', 'always', 'mostly', 'may', 'might', 'must'
+} 
+
+GENERIC_JD_TERMS = {
+    'responsible', 'responsibilities', 'responsibility', 'strong', 'strongly', 'excellent', 'collaborate',
+    'collaborates', 'collaborating', 'team', 'teams', 'work', 'works', 'working', 'will', 'would', 'should',
+    'could', 'ability', 'able', 'provide', 'provided', 'support', 'supports', 'supporting', 'requirements',
+    'required', 'requirement', 'job', 'jobs', 'years', 'year', 'experience', 'experienced', 'skill', 'skills',
+    'develop', 'developed', 'developing', 'manage', 'managed', 'managing', 'lead', 'leads', 'leading',
+    'business', 'client', 'clients', 'project', 'projects', 'candidate', 'candidates', 'deliver',
+    'delivering', 'delivery', 'perform', 'performed', 'performance', 'process', 'processes', 'help',
+    'helps', 'helping', 'use', 'using', 'ensure', 'ensuring', 'related', 'require', 'provides',
+    'planning', 'day', 'days', 'within', 'throughout', 'partner', 'partners', 'build', 'building',
+    'maintain', 'maintaining', 'align', 'aligned', 'provide', 'providing', 'looking', 'comfortable',
+    'comfortable', 'desired', 'seeking', 'remote', 'onsite', 'hybrid', 'excellent', 'highly', 'strong',
+    'fast', 'proactive', 'self-motivated', 'self', 'motivated'
+}
+
+TOKEN_SYNONYMS = {
+    'js': 'javascript',
+    'node': 'nodejs',
+    'vuejs': 'vue',
+    'reactjs': 'react',
+    'py': 'python',
+    'postgres': 'postgresql',
+    'psql': 'postgresql',
+    'data-science': 'datascience',
+    'machine-learning': 'machinelearning',
+    'nlp': 'nlp',
+    'csharp': 'csharp',
+    'dotnet': 'dotnet',
+    'aws': 'aws',
+    'gcp': 'gcp',
+    'k8s': 'kubernetes',
+    'rest': 'rest',
+    'apis': 'apis'
+}
+
+COMMON_PHRASES = {
+    'project management',
+    'machine learning',
+    'data science',
+    'deep learning',
+    'user experience',
+    'user interface',
+    'front end',
+    'back end',
+    'cloud computing',
+    'software engineering',
+    'quality assurance',
+    'natural language processing',
+    'business intelligence',
+    'resume parsing',
+    'product management',
+}
+
+
+def apply_phrase_replacements(text: str) -> str:
+    if not text:
+        return ''
+    normalized = text.lower()
+    for phrase in COMMON_PHRASES:
+        normalized = normalized.replace(phrase, phrase.replace(' ', '-'))
+    return normalized
+
+
+def extract_text_from_pdf(file_bytes: bytes) -> str:
+    reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
     text = ''
     for page in reader.pages:
-        text += page.extract_text()
+        text += page.extract_text() or ''
     return text
 
-def parse_resume(text):
-    words = nltk.word_tokenize(text)
-    words = [word for word in words if word.isalpha()]  # Remove punctuation
-    word_freq = Counter(words)
-    return word_freq
 
-def score_resume(parsed_data, full_text):
-    skills = ['c', 'java', 'python', 'cpp', '.net', 'sql', 'dart', 'c#', 'ruby', 'javascript', 'c++']
-    technologies = ['salesforce', 'aws', 'full stack', 'aiml', 'flattur', 'cloud','rpa', 'gaming', 'arvr', 'ui/ux', 'robotics', 'data analytics','oracle', 'dbms', 'networking', 'redhat', 'servicenow']
-
-    score = 2
-    improvements = []
-    # skills section
-    missing_skills = []
-    found_skills = 0
-    for skill in skills:
-        if skill.lower() in (word.lower() for word in parsed_data):
-            score += 3
-            found_skills += 1
-        else:
-            missing_skills.append(skill)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 Enhance your score by including languages are proficient in.. For example: {missing_skills_examples}")
+def normalize_token(token: str) -> str:
+    token = token.lower().strip(' .,;:()[]{}"\'\n\t')
+    token = token.replace('.net', 'dotnet')
+    token = token.replace('c++', 'cpp')
+    token = token.replace('c#', 'csharp')
+    token = TOKEN_SYNONYMS.get(token, token)
+    return re.sub(r'[^a-z0-9+\#\.-]', '', token)
 
 
+def tokenize_text(text: str) -> list[str]:
+    raw_tokens = re.findall(r"\b[\w\+\#\.\-]+\b", apply_phrase_replacements(text) or '')
+    tokens = []
+    for token in raw_tokens:
+        normalized = normalize_token(token)
+        if not normalized or normalized.isdigit() or normalized in STOPWORDS:
+            continue
+        tokens.append(normalized)
+    return tokens
 
 
-    # tehnology section
-    missing_skills = []
-    found_skills = 0
-    for I in technologies:
-        if I.lower() in (word.lower() for word in parsed_data):
-            score += 4
-            found_skills += 1
-        else:
-            missing_skills.append(I)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 Adding technologies you are familiar with could help boost your score. For example: {missing_skills_examples}.")
+def parse_resume(text: str) -> Counter:
+    return Counter(tokenize_text(text))
 
 
-    # Frameworks
-    frameworks = ['reactjs', 'nodejs', 'flask', 'spring', 'springboot', 'angular', 'express']
-    missing_skills = []
-    found_skills = 0
-    for I in frameworks:
-        if I.lower() in (word.lower() for word in parsed_data):
-            score += 3
-            found_skills += 1
-        else:
-            missing_skills.append(I)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 To improve your score, try to add some Frameworks if you are familiar with them. For example: {missing_skills_examples}.")
-
-    # Databases
-    databases = ['MongoDB', 'MySQL', 'Oracle', 'DBMS']
-    missing_skills = []
-    found_skills = 0
-    for I in databases:
-        if I.lower() in (word.lower() for word in parsed_data):
-            score += 2
-            found_skills += 1
-        else:
-            missing_skills.append(I)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 Consider including any databases you are experienced with to enhance your score.. For example: {missing_skills_examples}.")
-
-
-    # operating system
-    operating_systems = ['linux', 'os', 'windows', 'ios']
-    missing_skills = []
-    found_skills = 0
-    for I in operating_systems  :
-        if I.lower() in (word.lower() for word in parsed_data):
-            score += 3
-            found_skills += 1
-        else:
-            missing_skills.append(I)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 Try adding any operating systems you have knowledge of. For example: {missing_skills_examples}.")
-
-
-
-    # internships
-
-    internship = ['internship', 'intern', 'summer intern', 'trainee', 'industrial training', 'internship program', 'co-op', 'graduate intern', 'student intern', 'apprenticeship', 'intern experience', 
-    'internship position', 'internship role', 'internship opportunity', 'internship project', 'practicum']
-    missing_skills = []
-    found_skills = 0
-    for I in internship:
-        if I.lower() in (word.lower() for word in parsed_data):
-            score += 4
-            found_skills += 1
-        else:
-            missing_skills.append(I)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 To improve your score, you might want to list any internships you have experience with. For example: {missing_skills_examples}.")
-
-
-
-    # projects
-    projects = ['project', 'project management', 'project lead', 'team leader', 'project coordinator', 'project planning', 'project execution', 'project deliverables', 'project lifecycle', 'project implementation', 'project development', 'project documentation', 'project timeline', 'project strategy', 'project goals', 'project scope', 'project objectives', 'project outcomes', 'project milestones', 'project budget', 'project resources', 'project tasks', 'project team', 'project review', 'project analysis', 'project completion', 'project challenges', 'project collaboration', 'project results']
-    missing_skills = []
-    found_skills = 0
-    for I in projects:
-        if I.lower() in (word.lower() for word in parsed_data):
-            score += 4
-            found_skills += 1
-        else:
-            missing_skills.append(I)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 To improve your score, try to add some projects if you are familiar with them. For example: {missing_skills_examples}.")
-
-    # experiance
-    experience_keywords = ['experience', 'professional experience', 'work experience', 'previous experience', 'hands-on experience', 'field experience', 'practical experience', 'industry experience', 'relevant experience', 'expertise', 'background', 'job experience', 'employment history', 'career experience', 'experience in', 'experience with', 'project experience', 'training', 'accomplishments', 'achievements', 'roles and responsibilities', 'job role', 'job duties', 'employment experience', 'work history', 'practical knowledge']
-    missing_skills = []
-    found_skills = 0
-    for I in experience_keywords:
-        if I.lower() in (word.lower() for word in parsed_data):
-            score += 4
-            found_skills += 1
-        else:
-            missing_skills.append(I)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 Including experiances you are well-acquainted with can help increase your score. For example: {missing_skills_examples}.")
-
-
-    # platforms
-    coding_platforms = ['LeetCode', 'HackerRank', 'CodeChef', 'GeeksforGeeks', 'TopCoder', 'Codeforces', 'AtCoder', 'Kaggle', 'Project Euler', 'SPOJ', 'UVa Online Judge', 'Exercism', 'CodinGame', 'InterviewBit']
-    missing_skills = []
-    found_skills = 0
-    for I in coding_platforms:
-        if I.lower() in (word.lower() for word in parsed_data):
-            score += 4
-            found_skills += 1
-        else:
-            missing_skills.append(I)
-    if found_skills <= 2:
-        if missing_skills:
-            missing_skills_examples = ', '.join(missing_skills[:3])  # Take up to the first three missing skills as examples
-            improvements.append(f"\u2022 To improve your score, try to add some Databases if you are familiar with them. For example: {missing_skills_examples}.")
-
-
-
-
-
-    return score, improvements
-          
-@app.route('/')
-def upload_form():
-    return render_template('index.html')
-@app.route('/contact')
-def contact():
-    return render_template('contact.html')
-@app.route('/about')
-def about():
-    return render_template('about.html')
-@app.route('/upload', methods=['POST'])
-def upload_file():
-    if 'resume' not in request.files:
-        return jsonify({"error": "No file part in the request"}), 400
-    
-    file = request.files['resume']
-    if file.filename == '':
-        return jsonify({"error": "No file selected for uploading"}), 400
-    
-    if file and file.filename.endswith('.pdf'):
-        text = extract_text_from_pdf(file)
-        parsed_data = parse_resume(text)
-        score, improvements = score_resume(parsed_data, text)
-        return jsonify({"score": score, "improvements": improvements})
+def get_keyword_set(value, for_job: bool = False) -> set[str]:
+    if isinstance(value, Counter):
+        tokens = list(value.elements())
+    elif isinstance(value, str):
+        tokens = tokenize_text(value)
+    elif isinstance(value, (list, set, tuple)):
+        tokens = [normalize_token(str(v)) for v in value if isinstance(v, str) and v.strip()]
     else:
-        return jsonify({"error": "Invalid file type. Only PDFs are allowed."}), 400
+        tokens = []
 
-@app.route('/evaluate', methods=['POST'])
-def evaluate():
-    content = request.get_json()
-    resume_text = content.get('resume_text')
-    requirements = content.get('requirements')
-    parsed_data = parse_resume(resume_text)
-    match_score = evaluate_requirements(parsed_data, requirements)
-    return jsonify({"match_score": match_score})
+    if for_job:
+        tokens = [token for token in tokens if token and token not in GENERIC_JD_TERMS]
+    return set(token for token in tokens if token and token not in STOPWORDS)
 
-if __name__ == "__main__":
-    app.run(debug=True)
+
+def compute_alignment(resume_text_or_tokens, job_text_or_tokens) -> dict:
+    resume_terms = get_keyword_set(resume_text_or_tokens)
+    job_terms = get_keyword_set(job_text_or_tokens, for_job=True)
+    if not job_terms:
+        job_terms = get_keyword_set(job_text_or_tokens, for_job=False)
+
+    matched_keywords = sorted(resume_terms & job_terms)
+    missing_keywords = sorted(job_terms - resume_terms)
+    match_score = int(round(100 * len(matched_keywords) / max(len(job_terms), 1)))
+    if match_score > 100:
+        match_score = 100
+
+    recommendations = []
+    if matched_keywords:
+        recommendations.append('Keywords matched: ' + ', '.join(matched_keywords[:12]) + '.')
+    if missing_keywords:
+        recommendations.append('Add or highlight these keywords: ' + ', '.join(missing_keywords[:12]) + '.')
+    if not matched_keywords:
+        recommendations.append('No job-specific keywords were found in the resume. Include top required skills from the job description.')
+
+    return {
+        'match_score': match_score,
+        'matched_keywords': matched_keywords,
+        'missing_keywords': missing_keywords,
+        'recommendations': recommendations,
+    }
+
+
+def score_resume(parsed_data: Counter, full_text: str = '') -> tuple[int, list[str]]:
+    parsed_words = get_keyword_set(parsed_data)
+    vote = 20
+    improvements: list[str] = []
+
+    categories = [
+        ('programming languages', ['python', 'java', 'c', 'cpp', 'csharp', 'javascript', 'typescript', 'ruby', 'sql', 'dotnet', 'go', 'rust']),
+        ('frameworks', ['react', 'reactjs', 'angular', 'vue', 'spring', 'springboot', 'flask', 'django', 'express', 'nodejs']),
+        ('cloud', ['aws', 'azure', 'gcp', 'docker', 'kubernetes']),
+        ('databases', ['mysql', 'postgresql', 'mongodb', 'oracle', 'sqlserver', 'sqlite']),
+        ('platforms', ['linux', 'windows', 'macos', 'android', 'ios']),
+    ]
+
+    for label, keywords in categories:
+        found = [keyword for keyword in keywords if keyword in parsed_words]
+        if found:
+            vote += min(len(found), 3) * 10
+        else:
+            example_terms = ', '.join(keywords[:3])
+            improvements.append(f'Include stronger {label} keywords where relevant, such as {example_terms}.')
+
+    experience_keywords = {'experience', 'project', 'internship', 'developed', 'managed', 'implemented', 'worked', 'lead', 'designed', 'created', 'delivered', 'achieved'}
+    if parsed_words & experience_keywords:
+        vote += 15
+    else:
+        improvements.append('Describe your work experience and deliverables more clearly.')
+
+    if len(full_text or '') < 360:
+        improvements.append('Make your resume more detailed with specific accomplishments and measurable results.')
+
+    return max(0, min(vote, 100)), improvements
+
+
+@app.get('/', response_class=HTMLResponse)
+async def home(request: Request):
+    return templates.TemplateResponse('index.html', {'request': request})
+
+
+@app.get('/about', response_class=HTMLResponse)
+async def about(request: Request):
+    return templates.TemplateResponse('about.html', {'request': request})
+
+
+@app.get('/contact', response_class=HTMLResponse)
+async def contact(request: Request):
+    return templates.TemplateResponse('contact.html', {'request': request})
+
+
+@app.post('/upload')
+async def upload_file(resume: UploadFile = File(...), job_description: str = Form('')):
+    if not resume.filename.lower().endswith('.pdf'):
+        raise HTTPException(status_code=400, detail='Invalid file type. Only PDF is supported.')
+
+    data = await resume.read()
+    if not data:
+        raise HTTPException(status_code=400, detail='Uploaded file is empty.')
+
+    text = extract_text_from_pdf(data)
+    parsed_data = parse_resume(text)
+    score, improvements = score_resume(parsed_data, text)
+
+    response = {
+        'baseline_score': score,
+        'baseline_improvements': improvements,
+        'resume_text': text,
+    }
+
+    if job_description.strip():
+        response.update(compute_alignment(text, job_description))
+
+    return JSONResponse(response)
+
+
+@app.post('/evaluate')
+async def evaluate_resume(payload: dict):
+    resume_text = payload.get('resume_text', '')
+    job_description = payload.get('job_description') or payload.get('requirements', '')
+
+    if not isinstance(resume_text, str) or not resume_text.strip():
+        raise HTTPException(status_code=400, detail='resume_text is required.')
+    if not isinstance(job_description, str) or not job_description.strip():
+        raise HTTPException(status_code=400, detail='job_description or requirements is required.')
+
+    return JSONResponse(compute_alignment(resume_text, job_description))
+
+
+

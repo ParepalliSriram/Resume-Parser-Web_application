@@ -1,4 +1,4 @@
-﻿import io
+import io
 import re
 from collections import Counter
 
@@ -246,4 +246,6 @@ async def evaluate_resume(payload: dict):
     return JSONResponse(compute_alignment(resume_text, job_description))
 
 
-
+if __name__ == '__main__':
+    import uvicorn
+    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)

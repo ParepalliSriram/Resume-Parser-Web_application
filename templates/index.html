@@ -1,10 +1,11 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Resume Match Analyzer | Smart Resume & Job Matching</title>
     <link rel="stylesheet" href="/static/style.css" />
+    <link rel="icon" href="/static/images/fav_icon.png">
     <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700;14..32,800&display=swap" rel="stylesheet" />
 </head>
 <body>
@@ -12,13 +13,13 @@
         <!-- Navigation -->
         <nav class="navbar">
             <div class="nav-container">
-                <div class="logo">
+                <a href="/" class="logo" style="text-decoration: none;">
                     <div class="logo-icon">📄</div>
                     <div>
                         <div class="logo-text">Resume Match</div>
                         <div class="logo-sub">Smart resume and job matching</div>
                     </div>
-                </div>
+                </a>
                 <div class="nav-links">
                     <a href="/" class="nav-link active">Home</a>
                     <a href="/about" class="nav-link">About</a>
@@ -31,10 +32,10 @@
         <main class="main-content">
             <!-- Hero Section -->
             <div class="hero">
-                <div class="hero-badge">✨ AI-Powered Matching</div>
+                <div class="hero-badge">✨ AI-Powered Matching ✨</div>
                 <h1 class="hero-title">
                     Find your perfect<br />
-                    <span class="gradient">job match</span> instantly
+                    <span class="gradient">Job match</span> instantly
                 </h1>
                 <p class="hero-description">
                     Upload your resume, paste any job description, and get an instant match score with 
@@ -141,7 +142,7 @@
                                 <circle class="score-bg" cx="100" cy="100" r="85" />
                                 <circle class="score-fill" id="scoreRing" cx="100" cy="100" r="85" />
                                 <text x="100" y="95" class="score-value" id="matchScore" text-anchor="middle" dominant-baseline="middle">0%</text>
-                                <text x="100" y="125" class="score-label" text-anchor="middle" dominant-baseline="middle">Match</text>
+                                <text x="100" y="125" class="score-label" id="scoreLabel" text-anchor="middle" dominant-baseline="middle">Match</text>
                             </svg>
                         </div>
                         <div class="score-status">
@@ -162,7 +163,7 @@
                                 <div class="metric-progress" id="baselineProgress" style="width: 0%"></div>
                             </div>
                         </div>
-                        <div class="metric-item">
+                        <div class="metric-item" id="jobMatchMetric">
                             <div class="metric-header">
                                 <span>🎯</span>
                                 <span>Job Match</span>
@@ -177,7 +178,7 @@
 
                 <!-- Recommendations -->
                 <div class="recommendations">
-                    <div class="rec-box">
+                    <div class="rec-box" id="matchRecBox">
                         <div class="rec-title">💡 Match Recommendations</div>
                         <ul id="recommendationsList" class="rec-list">
                             <li class="empty">No data yet</li>
@@ -245,6 +246,9 @@
         const charCount = document.getElementById('charCount');
         const fileDropzone = document.getElementById('fileDropzone');
         const fileInput = document.getElementById('resume');
+        const scoreLabel = document.getElementById('scoreLabel');
+        const jobMatchMetric = document.getElementById('jobMatchMetric');
+        const matchRecBox = document.getElementById('matchRecBox');
 
         // Circle calculations
         const radius = 85;
@@ -348,6 +352,13 @@
             return { text: '❌ Low Match', desc: 'Most keywords are missing. Consider tailoring your resume.', class: 'critical' };
         }
 
+        function getStrengthStatus(score) {
+            if (score >= 90) return { text: '🏆 Excellent Strength', desc: 'Outstanding resume! Your profile is detailed and well-structured.', class: 'excellent' };
+            if (score >= 75) return { text: '👍 Good Strength', desc: 'Strong resume. Add a few more details to optimize further.', class: 'good' };
+            if (score >= 50) return { text: '⚠️ Average Strength', desc: 'Basic structure found, but could benefit from more detailed content.', class: 'warning' };
+            return { text: '❌ Weak Resume', desc: 'Very short or lacks key professional sections. Try adding more detail.', class: 'critical' };
+        }
+
         async function handleSubmit(event) {
             event.preventDefault();
             
@@ -377,20 +388,61 @@
 
                 resultCard.classList.remove('hidden');
                 const baseline = result.baseline_score ?? 0;
-                const match = result.match_score ?? 0;
+                const hasJobDesc = !!jobDescTextarea.value.trim();
                 
-                updateMetrics(baseline, match);
-                updateCircle(match);
+                if (hasJobDesc) {
+                    // Match Mode
+                    const match = result.match_score ?? 0;
+                    
+                    updateMetrics(baseline, match);
+                    updateCircle(match);
+                    if (scoreLabel) scoreLabel.textContent = 'Match';
+                    if (matchScore) matchScore.textContent = `${match}%`;
+                    
+                    // Show Job Match metric and Match recommendations box
+                    if (jobMatchMetric) jobMatchMetric.classList.remove('hidden');
+                    if (matchRecBox) matchRecBox.classList.remove('hidden');
+                    
+                    const status = getStatus(match);
+                    matchStatus.textContent = status.text;
+                    matchStatus.className = `status-badge ${status.class}`;
+                    matchDescription.textContent = status.desc;
+                    
+                    renderList(recommendationsList, result.recommendations);
+                    
+                    if (match >= 90) {
+                        const celebrationText = celebration.querySelector('strong');
+                        const celebrationDesc = celebration.querySelector('p');
+                        if (celebrationText) celebrationText.textContent = 'Excellent Match!';
+                        if (celebrationDesc) celebrationDesc.textContent = 'Your resume is highly aligned with this position';
+                        celebration.classList.remove('hidden');
+                    }
+                } else {
+                    // Strength Mode
+                    updateMetrics(baseline, 0);
+                    updateCircle(baseline);
+                    if (scoreLabel) scoreLabel.textContent = 'Strength';
+                    if (matchScore) matchScore.textContent = `${baseline}%`;
+                    
+                    // Hide Job Match metric and Match recommendations box
+                    if (jobMatchMetric) jobMatchMetric.classList.add('hidden');
+                    if (matchRecBox) matchRecBox.classList.add('hidden');
+                    
+                    const status = getStrengthStatus(baseline);
+                    matchStatus.textContent = status.text;
+                    matchStatus.className = `status-badge ${status.class}`;
+                    matchDescription.textContent = status.desc;
+                    
+                    if (baseline >= 90) {
+                        const celebrationText = celebration.querySelector('strong');
+                        const celebrationDesc = celebration.querySelector('p');
+                        if (celebrationText) celebrationText.textContent = 'Outstanding Resume!';
+                        if (celebrationDesc) celebrationDesc.textContent = 'Your resume has excellent structure and keywords';
+                        celebration.classList.remove('hidden');
+                    }
+                }
 
-                const status = getStatus(match);
-                matchStatus.textContent = status.text;
-                matchStatus.className = `status-badge ${status.class}`;
-                matchDescription.textContent = status.desc;
-
-                renderList(recommendationsList, result.recommendations);
                 renderList(baselineImprovementsList, result.baseline_improvements);
-
-                if (match >= 90) celebration.classList.remove('hidden');
                 
                 resultCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             } catch (error) {
@@ -415,6 +467,9 @@
             renderList(recommendationsList, []);
             renderList(baselineImprovementsList, []);
             if (charCount) charCount.textContent = '0 characters';
+            if (scoreLabel) scoreLabel.textContent = 'Match';
+            if (jobMatchMetric) jobMatchMetric.classList.remove('hidden');
+            if (matchRecBox) matchRecBox.classList.remove('hidden');
             
             // Reset file display
             const dropzoneContent = document.querySelector('.dropzone-content');
